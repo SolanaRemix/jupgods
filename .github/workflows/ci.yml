@@ -1,0 +1,21 @@
+name: CI Verification
+on:
+  pull_request:
+    branches: [main, feature/jupiter-gods-v1]
+  push:
+    branches: [main, feature/jupiter-gods-v1]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+      - run: npm ci
+      - run: npm run lint
+      - run: npm test
+      - run: npm run build
+      - run: npm audit --audit-level=high || true

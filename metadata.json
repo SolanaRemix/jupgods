@@ -1,0 +1,6 @@
+{
+  "name": "JUPITER GODS",
+  "description": "Autonomous Solana perpetual trading terminal with live Jupiter Perps market data, multi-strategy engine, deterministic risk gates, and Gemini AI market intelligence.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,79 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --color-obsidian-950: #06080c;
+  --color-obsidian-900: #0b0f16;
+  --color-obsidian-850: #0f141e;
+  --color-obsidian-800: #141b28;
+  --color-obsidian-700: #1d2738;
+  --color-obsidian-600: #29364d;
+}
+
+@layer base {
+  html,
+  body {
+    background-color: #06080c;
+    color: #e6edf6;
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    overflow-x: hidden;
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums lining-nums;
+  }
+}
+
+.desk-panel {
+  background: linear-gradient(180deg, rgba(14, 19, 29, 0.92) 0%, rgba(10, 14, 21, 0.96) 100%);
+  border: 1px solid rgba(41, 54, 77, 0.55);
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.025) inset;
+}
+
+.desk-panel-elevated {
+  background: linear-gradient(180deg, rgba(17, 24, 37, 0.94) 0%, rgba(11, 15, 23, 0.98) 100%);
+  border: 1px solid rgba(56, 189, 248, 0.22);
+  box-shadow: 0 1px 0 rgba(56, 189, 248, 0.08) inset, 0 12px 32px rgba(0, 0, 0, 0.35);
+}
+
+.desk-hairline {
+  border-color: rgba(41, 54, 77, 0.5);
+}
+
+.scroll-thin::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.scroll-thin::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.scroll-thin::-webkit-scrollbar-thumb {
+  background: rgba(51, 65, 85, 0.55);
+  border-radius: 3px;
+}
+
+.scroll-thin::-webkit-scrollbar-thumb:hover {
+  background: rgba(71, 85, 105, 0.8);
+}
+
+.pb-safe {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

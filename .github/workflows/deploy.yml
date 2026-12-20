@@ -1,0 +1,14 @@
+name: Deploy Cloud Run
+on:
+  push:
+    tags: ['v*']
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    if: github.event_name == 'push'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Deployment template notice
+        run: |
+          echo "Configure GCP Workload Identity Federation and deploy Dockerfile to Cloud Run with --min-instances=1 --no-cpu-throttling --port=3000"

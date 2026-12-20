@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import crypto from 'crypto';
 import express from 'express';
 import path from 'path';
 import { createServer as createViteServer } from 'vite';
@@ -266,6 +267,9 @@ app.patch('/api/policy', rateLimit, (req, res) => {
 app.patch('/api/risk', rateLimit, (req, res) => {
   const parsed = z
     .object({
+      maxTradingCapitalUsd: z.number().min(0).max(5_000_000).optional(),
+      maxCollateralPerPositionUsd: z.number().min(10).max(1_000_000).optional(),
+      maxTotalExposureUsd: z.number().min(100).max(10_000_000).optional(),
       maxDailyLossUsd: z.number().min(10).max(500000).optional(),
       maxWeeklyLossUsd: z.number().min(20).max(1_000_000).optional(),
       maxCollateralAllocationPct: z.number().min(5).max(100).optional(),
@@ -412,6 +416,272 @@ app.post('/api/wallet/automation/refresh', rateLimit, async (_req, res) => {
   res.json({ solBalance: sol, state: engine.getTerminalState() });
 });
 
+app.post('/api/wallet/automation/allowlist', rateLimit, (req, res) => {
+  const parsed = z.object({ addresses: z.array(z.string().min(1).max(64)).max(10) }).safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: 'Invalid withdrawal allowlist payload.' });
+  }
+  try {
+    const allowlist = engine.updateWithdrawalAllowlist(parsed.data.addresses);
+    res.json({ withdrawalAllowlist: allowlist, state: engine.getTerminalState() });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid address.' });
+  }
+});
+
+app.post('/api/jobs/:id/retry', rateLimit, (req, res) => {
+  try {
+    const job = engine.retryDeadLetterJob(String(req.params.id));
+    res.json({ job, state: engine.getTerminalState() });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to retry job.' });
+  }
+});
+
+app.post('/api/oracle/crosscheck', rateLimit, async (req, res) => {
+  const parsed = z
+    .object({
+      symbol: SymbolSchema,
+      spotPrice: z.number().positive(),
+    })
+    .safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: 'Invalid oracle cross-check parameters.' });
+  }
+  const result = await engine.checkOracleDivergence(parsed.data.symbol as MarketSymbol, parsed.data.spotPrice);
+  res.json(result);
+});
+
+// --- Dedicated Jupiter Perpetuals V2 Adapter Routes ---
+
+app.get('/api/jupiter/program', async (_req, res) => {
+  const verified = await engine.verifyJupiterProgramStatus();
+  res.json(verified);
+});
+
+app.get('/api/jupiter/markets', async (_req, res) => {
+  const markets = await engine.jupiterApi.getMarkets();
+  res.json(markets);
+});
+
+app.get('/api/jupiter/health', async (_req, res) => {
+  const health = await engine.jupiterApi.checkProviderHealth();
+  res.json(health);
+});
+
+app.get('/api/jupiter/market-stats', async (req, res) => {
+  const mint = String(req.query.mint || '').trim();
+  const result = await engine.jupiterApi.getMarketStats(mint);
+  res.status(result.ok ? 200 : result.errorClass === 'VALIDATION' ? 400 : 502).json(result);
+});
+
+app.get('/api/jupiter/pool-info', async (req, res) => {
+  const mint = String(req.query.mint || '').trim();
+  const result = await engine.jupiterApi.getPoolInfo(mint);
+  res.status(result.ok ? 200 : result.errorClass === 'VALIDATION' ? 400 : 502).json(result);
+});
+
+app.get('/api/jupiter/positions', async (req, res) => {
+  const wallet = String(req.query.walletAddress || '').trim();
+  const result = await engine.jupiterApi.getPositions(wallet);
+  res.status(result.ok ? 200 : result.errorClass === 'VALIDATION' ? 400 : 502).json(result);
+});
+
+app.get('/api/jupiter/trades', async (req, res) => {
+  const wallet = String(req.query.walletAddress || '').trim();
+  const result = await engine.jupiterApi.getTradeHistory(wallet);
+  res.status(result.ok ? 200 : result.errorClass === 'VALIDATION' ? 400 : 502).json(result);
+});
+
+// --- User-Enabled Provider Plugins & Encrypted Credential Vault ---
+
+const PluginIdSchema = z.enum([
+  'jupiter_perps',
+  'solana_rpc',
+  'gemini_ai',
+  'coingecko',
+  'dexscreener',
+  'coinbase_feed',
+]);
+
+app.post('/api/providers/:id/toggle', rateLimit, (req, res) => {
+  const idParsed = PluginIdSchema.safeParse(req.params.id);
+  const bodyParsed = z.object({ enabled: z.boolean() }).safeParse(req.body);
+  if (!idParsed.success || !bodyParsed.success) {
+    return res.status(400).json({ error: 'Invalid provider toggle payload.' });
+  }
+  try {
+    const plugin = engine.toggleProviderPlugin(idParsed.data, bodyParsed.data.enabled);
+    res.json({ plugin, state: engine.getTerminalState() });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Toggle failed.' });
+  }
+});
+
+app.post('/api/providers/:id/credential', rateLimit, (req, res) => {
+  const idParsed = PluginIdSchema.safeParse(req.params.id);
+  const bodyParsed = z.object({ apiKey: z.string().min(6).max(512) }).safeParse(req.body);
+  if (!idParsed.success || !bodyParsed.success) {
+    return res.status(400).json({ error: 'Invalid credential payload.' });
+  }
+  try {
+    const plugin = engine.saveProviderCredential(idParsed.data, bodyParsed.data.apiKey);
+    res.json({ plugin, state: engine.getTerminalState() });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Vault encryption failed.' });
+  }
+});
+
+app.post('/api/providers/:id/test', rateLimit, async (req, res) => {
+  const idParsed = PluginIdSchema.safeParse(req.params.id);
+  if (!idParsed.success) {
+    return res.status(400).json({ error: 'Unknown provider plugin.' });
+  }
+  try {
+    const result = await engine.testProviderPlugin(idParsed.data);
+    res.json({ ...result, state: engine.getTerminalState() });
+  } catch (err) {
+    res.status(502).json({ error: err instanceof Error ? err.message : 'Connection test failed.' });
+  }
+});
+
+// --- Transparent SOL Platform Billing ---
+
+const PlanIdSchema = z.enum(['observer', 'trader', 'strategist', 'sovereign']);
+
+app.post('/api/billing/quote', rateLimit, async (req, res) => {
+  const parsed = z
+    .object({
+      planId: PlanIdSchema,
+      billingPeriod: z.enum(['MONTHLY', 'ANNUAL']).default('MONTHLY'),
+    })
+    .safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: 'Invalid billing quote request.' });
+  }
+  try {
+    const quote = await engine.createBillingQuote(parsed.data.planId, parsed.data.billingPeriod);
+    res.json({ quote, state: engine.getTerminalState() });
+  } catch (err) {
+    res.status(502).json({ error: err instanceof Error ? err.message : 'Unable to generate SOL quote.' });
+  }
+});
+
+app.post('/api/billing/verify-payment', rateLimit, async (req, res) => {
+  const parsed = z
+    .object({
+      quoteId: z.string().uuid(),
+      txSignature: z.string().min(64).max(100),
+    })
+    .safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: 'Provide a valid quote ID and Solana transaction signature.' });
+  }
+  try {
+    const result = await engine.verifyBillingPayment(parsed.data.quoteId, parsed.data.txSignature.trim());
+    res.json({ ...result, state: engine.getTerminalState() });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Payment verification failed.' });
+  }
+});
+
+// --- Protected Admin Control Center (Server-Side RBAC) ---
+
+function verifyAdminToken(req: express.Request): { authorized: boolean; role: 'SUPER_ADMIN' | 'OPERATIONS' | 'AUDITOR' | 'READ_ONLY' } {
+  const configured = process.env.ADMIN_SECRET_TOKEN?.trim() || '';
+  if (configured.length < 16) {
+    return { authorized: false, role: 'READ_ONLY' };
+  }
+  const authHeader = String(req.headers.authorization || '');
+  const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  const supplied = String(req.headers['x-admin-token'] || bearer).trim();
+  if (!supplied || supplied.length !== configured.length) {
+    return { authorized: false, role: 'READ_ONLY' };
+  }
+  const a = Buffer.from(supplied);
+  const b = Buffer.from(configured);
+  if (!crypto.timingSafeEqual(a, b)) {
+    return { authorized: false, role: 'READ_ONLY' };
+  }
+  return { authorized: true, role: 'SUPER_ADMIN' };
+}
+
+app.get('/api/admin/overview', (req, res) => {
+  const auth = verifyAdminToken(req);
+  res.json(engine.getAdminOverview(auth.role));
+});
+
+app.post('/api/admin/providers/:id/availability', rateLimit, (req, res) => {
+  const auth = verifyAdminToken(req);
+  if (!auth.authorized) {
+    return res.status(403).json({
+      error: 'Admin RBAC token required. Configure ADMIN_SECRET_TOKEN (>=16 chars) on server and authenticate.',
+    });
+  }
+  const idParsed = PluginIdSchema.safeParse(req.params.id);
+  const bodyParsed = z.object({ available: z.boolean() }).safeParse(req.body);
+  if (!idParsed.success || !bodyParsed.success) {
+    return res.status(400).json({ error: 'Invalid admin provider availability payload.' });
+  }
+  try {
+    const plugin = engine.adminSetProviderAvailability(idParsed.data, bodyParsed.data.available, `admin:${auth.role}`);
+    res.json({ plugin, state: engine.getTerminalState() });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Update failed.' });
+  }
+});
+
+app.patch('/api/admin/billing/plans/:id', rateLimit, (req, res) => {
+  const auth = verifyAdminToken(req);
+  if (!auth.authorized) {
+    return res.status(403).json({
+      error: 'Admin RBAC token required to modify platform billing plans.',
+    });
+  }
+  const idParsed = PlanIdSchema.safeParse(req.params.id);
+  const bodyParsed = z
+    .object({
+      monthlyUsd: z.number().min(0).max(10000).optional(),
+      platformTradingFeeBps: z.number().min(0).max(50).optional(),
+      automationFeeMonthlyUsd: z.number().min(0).max(5000).optional(),
+      promoDiscountPct: z.number().min(0).max(50).optional(),
+      feeCapMonthlyUsd: z.number().min(0).max(50000).optional(),
+      active: z.boolean().optional(),
+    })
+    .safeParse(req.body);
+  if (!idParsed.success || !bodyParsed.success) {
+    return res.status(400).json({ error: 'Invalid plan configuration payload.' });
+  }
+  try {
+    const plan = engine.adminUpdatePlan(idParsed.data, bodyParsed.data, `admin:${auth.role}`);
+    res.json({ plan, state: engine.getTerminalState() });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Plan update failed.' });
+  }
+});
+
+app.post('/api/admin/billing/refund', rateLimit, (req, res) => {
+  const auth = verifyAdminToken(req);
+  if (!auth.authorized) {
+    return res.status(403).json({ error: 'Admin RBAC token required to issue refunds.' });
+  }
+  const parsed = z
+    .object({
+      ledgerEntryId: z.string().uuid(),
+      reason: z.string().min(3).max(200),
+    })
+    .safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: 'Invalid refund payload.' });
+  }
+  try {
+    const refunded = engine.adminRefundPayment(parsed.data.ledgerEntryId, parsed.data.reason, `admin:${auth.role}`);
+    res.json({ refunded, state: engine.getTerminalState() });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Refund failed.' });
+  }
+});
+
 app.post('/api/tx/verify', rateLimit, async (req, res) => {
   const signature = String(req.body?.signature || '').trim();
   if (signature.length < 64 || signature.length > 100) {
@@ -473,8 +743,53 @@ app.post('/api/account/reset-paper', rateLimit, (_req, res) => {
 // --- Vite Middleware / Production Static Serve ---
 async function startServer() {
   if (process.env.NODE_ENV !== 'production') {
+    // AI Studio preview disables HMR WebSockets; replace /@vite/client with a clean
+    // WebSocket-free module supporting CSS injection and HMR stub exports so the
+    // browser never throws "WebSocket closed without opened." at @vite/client:234:39.
+    app.get('/@vite/client', (_req, res) => {
+      res.type('application/javascript').send(`
+const sheetsMap = new Map();
+export class ErrorOverlay extends HTMLElement {}
+export function updateStyle(id, content) {
+  let style = sheetsMap.get(id);
+  if (!style) {
+    style = document.createElement('style');
+    style.setAttribute('type', 'text/css');
+    style.setAttribute('data-vite-dev-id', id);
+    document.head.appendChild(style);
+    sheetsMap.set(id, style);
+  }
+  if (style.textContent !== content) style.textContent = content;
+}
+export function removeStyle(id) {
+  const style = sheetsMap.get(id);
+  if (style) { style.remove(); sheetsMap.delete(id); }
+}
+export function createHotContext() {
+  return {
+    data: {},
+    accept() {},
+    acceptExports() {},
+    dispose() {},
+    prune() {},
+    decline() {},
+    invalidate() {},
+    on() {},
+    off() {},
+    send() {},
+  };
+}
+export function injectQuery(url, queryToInject) {
+  if (!url || (url[0] !== '.' && url[0] !== '/')) return url;
+  const pathname = url.replace(/[?#].*$/, '');
+  const { search, hash } = new URL(url, 'http://vite.dev');
+  return pathname + '?' + queryToInject + (search ? '&' + search.slice(1) : '') + (hash || '');
+}
+`);
+    });
+
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: { middlewareMode: true, hmr: false, ws: false },
       appType: 'spa',
     });
     app.use(vite.middlewares);

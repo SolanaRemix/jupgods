@@ -202,6 +202,9 @@ export interface SignalEvaluation {
 }
 
 export interface RiskProfile {
+  maxTradingCapitalUsd: number;
+  maxCollateralPerPositionUsd: number;
+  maxTotalExposureUsd: number;
   maxDailyLossUsd: number;
   maxWeeklyLossUsd: number;
   maxCollateralAllocationPct: number;
@@ -288,7 +291,7 @@ export interface AuditLogEntry {
   timestamp: number;
   actor: string;
   action: string;
-  category: 'AUTH' | 'RISK' | 'EXECUTION' | 'AUTOPILOT' | 'WALLET' | 'AI' | 'SYSTEM';
+  category: 'AUTH' | 'RISK' | 'EXECUTION' | 'AUTOPILOT' | 'WALLET' | 'AI' | 'BILLING' | 'PROVIDER' | 'ADMIN' | 'SYSTEM';
   severity: 'INFO' | 'WARN' | 'CRITICAL';
   summary: string;
   metadata: Record<string, string | number | boolean | null>;
@@ -418,8 +421,12 @@ export interface TerminalNotification {
 export interface AccountSummary {
   startingEquityUsd: number;
   equityUsd: number;
+  authorizedCapitalUsd: number;
   availableCollateralUsd: number;
   allocatedCollateralUsd: number;
+  reservedCollateralUsd: number;
+  capitalAtRiskUsd: number;
+  availableTradingCapacityUsd: number;
   unrealizedPnlUsd: number;
   realizedPnlUsd: number;
   dailyPnlUsd: number;
@@ -434,6 +441,110 @@ export interface AccountSummary {
   activeExposureUsd: number;
   averageLeverage: number;
   minLiquidationDistancePct: number | null;
+}
+
+export type ProviderPluginId = 'jupiter_perps' | 'solana_rpc' | 'gemini_ai' | 'coingecko' | 'dexscreener' | 'coinbase_feed';
+
+export interface ProviderPluginPublic {
+  id: ProviderPluginId;
+  name: string;
+  category: 'EXECUTION' | 'BLOCKCHAIN' | 'AI' | 'MARKET_DATA' | 'ANALYTICS';
+  description: string;
+  signupUrl: string;
+  docsUrl: string;
+  requiresUserApiKey: boolean;
+  primaryInfrastructure: boolean;
+  enabled: boolean;
+  adminAvailable: boolean;
+  connected: boolean;
+  credentialConfigured: boolean;
+  credentialMasked: string | null;
+  reliabilityScore: number;
+  lastTestedAt: number | null;
+  lastSuccessfulSyncAt: number | null;
+  statusMessage: string;
+  usageCount: number;
+}
+
+export interface BillingPlan {
+  id: 'observer' | 'trader' | 'strategist' | 'sovereign';
+  name: string;
+  monthlyUsd: number;
+  platformTradingFeeBps: number;
+  automationFeeMonthlyUsd: number;
+  maxAutomationBots: number;
+  feeCapMonthlyUsd: number;
+  promoDiscountPct: number;
+  features: string[];
+  active: boolean;
+}
+
+export interface SolFeeQuote {
+  id: string;
+  planId: BillingPlan['id'];
+  billingPeriod: 'MONTHLY' | 'ANNUAL';
+  originalUsdFee: number;
+  promoDiscountUsd: number;
+  netUsdFee: number;
+  solPriceUsd: number;
+  solPriceSource: string;
+  solAmount: number;
+  paymentReference: string;
+  treasuryAddress: string;
+  createdAt: number;
+  expiresAt: number;
+}
+
+export interface BillingLedgerEntry {
+  id: string;
+  reference: string;
+  planId: BillingPlan['id'];
+  type: 'SUBSCRIPTION' | 'AUTOMATION_FEE' | 'REFUND';
+  status: 'PENDING_PAYMENT' | 'VERIFYING' | 'CONFIRMED' | 'FAILED' | 'EXPIRED' | 'REFUNDED';
+  originalUsdFee: number;
+  solConversionRate: number;
+  solAmount: number;
+  treasuryAddress: string;
+  txSignature: string | null;
+  confirmationStatus: string | null;
+  createdAt: number;
+  verifiedAt: number | null;
+  note: string;
+}
+
+export interface FeeBreakdown {
+  jupiterProtocolFeesUsd: number;
+  solanaNetworkFeesUsd: number;
+  thirdPartyProviderFeesUsd: number;
+  jupiterGodsPlatformFeesUsd: number;
+}
+
+export interface BillingStatePublic {
+  activePlanId: BillingPlan['id'];
+  activePlanLockedFeeUsd: number;
+  treasuryAddress: string;
+  plans: BillingPlan[];
+  pendingQuotes: SolFeeQuote[];
+  ledger: BillingLedgerEntry[];
+  feeBreakdown: FeeBreakdown;
+  totalConfirmedRevenueUsd: number;
+  totalConfirmedRevenueSol: number;
+}
+
+export interface AdminOverview {
+  rbacEnabled: boolean;
+  adminRole: 'SUPER_ADMIN' | 'OPERATIONS' | 'AUDITOR' | 'READ_ONLY';
+  activePlanCount: number;
+  enabledPluginCount: number;
+  totalJobs: number;
+  deadLetterJobs: number;
+  confirmedPayments: number;
+  pendingPayments: number;
+  emergencyStopActive: boolean;
+  auditChainValid: boolean;
+  auditLogCount: number;
+  capitalOverridePermitted: false;
+  custodyNote: string;
 }
 
 export interface TerminalState {
@@ -455,6 +566,8 @@ export interface TerminalState {
   tradeHistory: TradeHistoryItem[];
   equityCurve: EquityPoint[];
   providerHealth: ProviderHealth[];
+  providerPlugins: ProviderPluginPublic[];
+  billing: BillingStatePublic;
   automationWallet: AutomationWalletState;
   latestAiReport: AiIntelligenceReport | null;
   auditLogs: AuditLogEntry[];

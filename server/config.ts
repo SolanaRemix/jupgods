@@ -83,7 +83,13 @@ export const MARKET_SPECS: MarketSpec[] = [
   },
 ];
 
+export const PLATFORM_TREASURY_ADDRESS =
+  process.env.PLATFORM_TREASURY_ADDRESS?.trim() || 'JUPGodsTreasuryNotConfiguredSetEnvVar1111111';
+
 export const DEFAULT_RISK_PROFILE: RiskProfile = {
+  maxTradingCapitalUsd: 2500,
+  maxCollateralPerPositionUsd: 1000,
+  maxTotalExposureUsd: 10000,
   maxDailyLossUsd: 500,
   maxWeeklyLossUsd: 1500,
   maxCollateralAllocationPct: 60,

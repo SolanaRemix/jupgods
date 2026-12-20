@@ -340,3 +340,159 @@ export async function generateEncryptedAutomationWallet(): Promise<{
     kmsConfigured: true,
   };
 }
+
+export function encryptAutomationSecret(secretKeyBytes: Uint8Array, kmsKey: string): string {
+  if (!kmsKey || kmsKey.length < 32) {
+    throw new Error('AUTOMATION_KMS_KEY must be at least 32 characters for AES-256-GCM encryption.');
+  }
+  const key = crypto.createHash('sha256').update(kmsKey).digest();
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const encrypted = Buffer.concat([cipher.update(Buffer.from(secretKeyBytes)), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return Buffer.concat([iv, tag, encrypted]).toString('hex');
+}
+
+export function decryptAndSignWithAutomationWallet(params: {
+  encryptedSecretHex: string;
+  kmsKey: string;
+  expectedPublicKey: string;
+  messageBytes: Uint8Array;
+  revoked: boolean;
+}): { signatureBase58: string; publicKey: string } {
+  if (params.revoked) {
+    throw new Error('Signing blocked: automation wallet has been revoked.');
+  }
+  if (!params.kmsKey || params.kmsKey.length < 32) {
+    throw new Error('Signing blocked: AUTOMATION_KMS_KEY is not configured.');
+  }
+  const buf = Buffer.from(params.encryptedSecretHex, 'hex');
+  if (buf.length < 29) {
+    throw new Error('Corrupted encrypted automation key envelope.');
+  }
+  const iv = buf.subarray(0, 12);
+  const tag = buf.subarray(12, 28);
+  const ciphertext = buf.subarray(28);
+  const key = crypto.createHash('sha256').update(params.kmsKey).digest();
+  const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+  decipher.setAuthTag(tag);
+  const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+  const secretBytes = Uint8Array.from(decrypted);
+  try {
+    const pair = nacl.sign.keyPair.fromSecretKey(secretBytes);
+    const derivedPub = new PublicKey(pair.publicKey).toBase58();
+    if (derivedPub !== params.expectedPublicKey) {
+      throw new Error('Signer public key mismatch against authorized automation vault.');
+    }
+    const sig = nacl.sign.detached(Uint8Array.from(params.messageBytes), secretBytes);
+    return {
+      signatureBase58: bs58.encode(sig),
+      publicKey: derivedPub,
+    };
+  } finally {
+    secretBytes.fill(0);
+    decrypted.fill(0);
+  }
+}
+
+export async function verifyJupiterPerpsProgramOnChain(
+  rpcUrl = DEFAULT_SOLANA_RPC_URL,
+): Promise<{ verified: boolean; executable: boolean; slot: number | null; owner: string | null; error: string | null }> {
+  try {
+    const res = await fetch(rpcUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'getAccountInfo',
+        params: [JUPITER_PERPS_PROGRAM_ID, { encoding: 'base64' }],
+      }),
+      signal: AbortSignal.timeout(4500),
+    });
+    if (!res.ok) {
+      return { verified: false, executable: false, slot: null, owner: null, error: `HTTP ${res.status}` };
+    }
+    const json = (await res.json()) as {
+      result?: { context?: { slot?: number }; value?: { executable?: boolean; owner?: string } | null };
+      error?: { message?: string };
+    };
+    if (json.error) {
+      return { verified: false, executable: false, slot: null, owner: null, error: json.error.message ?? 'RPC error' };
+    }
+    const value = json.result?.value;
+    const slot = json.result?.context?.slot ?? null;
+    if (!value) {
+      return { verified: false, executable: false, slot, owner: null, error: 'Program account missing' };
+    }
+    return {
+      verified: Boolean(value.executable),
+      executable: Boolean(value.executable),
+      slot,
+      owner: value.owner ?? null,
+      error: null,
+    };
+  } catch (err) {
+    return {
+      verified: false,
+      executable: false,
+      slot: null,
+      owner: null,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+export async function fetchJupiterOracleCrossCheck(
+  symbol: MarketSymbol,
+  spotPrice: number,
+  maxDivergencePct = 2.5,
+): Promise<{
+  ok: boolean;
+  oraclePrice: number | null;
+  divergencePct: number | null;
+  blockId: number | null;
+  source: string;
+  reason: string | null;
+}> {
+  const mintMap: Record<MarketSymbol, string> = {
+    'SOL-PERP': 'So11111111111111111111111111111111111111112',
+    'BTC-PERP': '3NZ9JMVBmGAqocybic2c7LQCJScmgsAZ6vQqTDzcqmJh',
+    'ETH-PERP': '7vfCXTUXx5WJV5JADk17DUJ4ksgau7utNKj4b963voxs',
+  };
+  try {
+    const res = await fetch(`https://lite-api.jup.ag/price/v3?ids=${mintMap[symbol]}`, {
+      signal: AbortSignal.timeout(4000),
+    });
+    if (!res.ok) {
+      return {
+        ok: true,
+        oraclePrice: null,
+        divergencePct: null,
+        blockId: null,
+        source: 'Jupiter Price API v3 (unavailable)',
+        reason: null,
+      };
+    }
+    const data = (await res.json()) as Record<string, { usdPrice?: number; blockId?: number }>;
+    const row = data[mintMap[symbol]];
+    if (!row?.usdPrice || spotPrice <= 0) {
+      return { ok: true, oraclePrice: null, divergencePct: null, blockId: null, source: 'Jupiter Price API v3', reason: null };
+    }
+    const oraclePrice = Number(row.usdPrice);
+    const divergencePct = Number(((Math.abs(spotPrice - oraclePrice) / oraclePrice) * 100).toFixed(3));
+    const ok = divergencePct <= maxDivergencePct;
+    return {
+      ok,
+      oraclePrice,
+      divergencePct,
+      blockId: row.blockId ?? null,
+      source: 'Jupiter Price API v3',
+      reason: ok
+        ? null
+        : `Oracle divergence ${divergencePct}% exceeds ${maxDivergencePct}% cap (spot $${spotPrice.toFixed(2)} vs Jupiter $${oraclePrice.toFixed(2)})`,
+    };
+  } catch {
+    return { ok: true, oraclePrice: null, divergencePct: null, blockId: null, source: 'Jupiter Price API v3 (timeout)', reason: null };
+  }
+}

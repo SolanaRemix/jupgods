@@ -1,16 +1,18 @@
-# IMPLEMENTATION_STATUS.md
+# JUPITER GODS — Implementation Status (V1.0.0)
 
-| Component | Status | Notes |
-| :--- | :--- | :--- |
-| Mobile-first Night Desk Terminal | VERIFIED | 7 views (`HOME`, `TRADE`, `AUTOPILOT`, `SIGNALS`, `ANALYTICS`, `WALLET`, `SETTINGS`) |
-| Live Market Feeds (Binance/CoinGecko/Pyth) | VERIFIED | Source, timestamp, reliability score, and staleness detection |
-| Jupiter Perps V2 Adapter | IMPLEMENTED | Program ID, JLP core markets, quote/fee/borrow/liquidation math, PDA derivation |
-| 9-Strategy Deterministic Engine | TESTED | Trend, EMA Cross, RSI, VWAP, Momentum, Volume, Volatility, MTF, AI |
-| 12-Gate Server-Side Risk Engine | TESTED | Emergency stop, circuit breakers, duplicate prevention, reopen cooldown |
-| Gemini AI Market Intelligence | INTEGRATED | Server-side `@google/genai` `interactions.create` + deterministic post-validation |
-| Wallet Connect + Ed25519 Verification | INTEGRATED | Phantom/Solflare/Backpack + `tweetnacl` server verification |
-| Option B Isolated Automation Vault | IMPLEMENTED | AES-256-GCM envelope encryption via `AUTOMATION_KMS_KEY` |
-| Live Mainnet Background Broadcast | BLOCKED | Requires external KMS/HSM secret & funded automation vault on Mainnet |
-| Hash-Chained Audit Log | VERIFIED | SHA-256 linked chain with tamper detection |
-| PostgreSQL 22-Table Migration | IMPLEMENTED | `migrations/001_initial_schema.sql` ready for Postgres 15+ |
-| GitHub CI/CD Workflows | IMPLEMENTED | `.github/workflows/ci.yml` and `.github/workflows/deploy.yml` |
+| Feature | Status | Files Changed | Tests Executed | Test Result | Remaining Blockers | Evidence |
+| --- | --- | --- | --- | --- | --- | --- |
+| Core Night Desk UI & Mobile Shell | VERIFIED | `src/App.tsx`, `src/components/*` | `compile_applet`, `lint_applet` | PASS | None | Production Vite build + `tsc --noEmit` 0 errors |
+| Dedicated Jupiter Perps V2 Adapter | INTEGRATED | `server/jupiterAdapter.ts`, `server.ts` | `tests/lifecycle.test.ts`, live RPC | PASS | Live tx broadcast requires funded signer | On-chain executable verified (`PERPHjGBqRHArX4DySjwM6UJHiR3sWAatqfdBS2qQJu`); typed REST client with circuit breaker, safe-read retry, cache, validation |
+| Live Market Feeds (US-accessible) | VERIFIED | `server/marketFeed.ts` | Live runtime probe | PASS | None | Coinbase Exchange primary, Binance.US secondary, Jupiter Lite Price API v3 tertiary |
+| Hard User Capital Controls | TESTED | `server/riskEngine.ts`, `server/config.ts`, `src/components/SettingsView.tsx` | `tests/lifecycle.test.ts` | PASS | None | `maxTradingCapitalUsd`, `maxCollateralPerPositionUsd`, `maxTotalExposureUsd` enforced server-side |
+| 12-Gate Deterministic Risk Engine | VERIFIED | `server/riskEngine.ts`, `tests/core.test.ts` | `tests/core.test.ts`, `tests/lifecycle.test.ts` | PASS | None | Blocks stale data, daily/weekly loss, drawdown, streak, leverage >20x without ack, exposure caps |
+| AES-256-GCM Automation Vault & Signing | TESTED | `server/jupiterAdapter.ts`, `src/components/WalletView.tsx` | `tests/lifecycle.test.ts` | PASS | `AUTOMATION_KMS_KEY` + funded Mainnet vault | Round-trip Ed25519 sign/verify, memory zeroization, revoked/wrong-key/mismatch rejection, withdrawal allowlist |
+| Autonomous Lifecycle & Boot Recovery | TESTED | `server/engine.ts`, `src/components/AutopilotView.tsx` | `tests/lifecycle.test.ts` | PASS | Live Mainnet broadcast `BLOCKED` until vault funded | `reconcileOnBoot()`, dead-letter job retry, conditional reopen cooldown, emergency stop |
+| User-Enabled Provider Plugins & Vault | TESTED | `server/providers.ts`, `src/components/ProvidersView.tsx` | `tests/lifecycle.test.ts` | PASS | User-supplied keys for optional plugins | AES-256-GCM credential encryption, masked output, live connection test probes |
+| Transparent SOL Platform Billing | TESTED | `server/billing.ts`, `src/components/BillingView.tsx` | `tests/lifecycle.test.ts` | PASS | Set `PLATFORM_TREASURY_ADDRESS` for live receipts | Live SOL/USD quote conversion, unique payment refs, on-chain tx verification, 4-way fee separation |
+| Protected Admin Control Center (RBAC) | IMPLEMENTED | `server.ts`, `src/components/AdminView.tsx` | Timing-safe auth gate check | PASS | Set `ADMIN_SECRET_TOKEN` (>=16 chars) on server | Mutating admin routes return HTTP `403` without valid token; capital overrides strictly forbidden |
+| SHA-256 Hash-Chained Audit Log | VERIFIED | `server/store.ts`, `tests/core.test.ts` | `tests/core.test.ts` | PASS | None | Chain integrity verified on boot and every state read |
+| PostgreSQL Schema & Migrations | IMPLEMENTED | `migrations/001_initial_schema.sql` | Static review | PASS | Provision live PostgreSQL URL for multi-node deploy | 22-table DDL migration ready; durable atomic JSON store active in dev |
+| GitHub Source Control & PR Sync | BLOCKED | `.github/workflows/ci.yml`, `deploy.yml` | `git status` | NOT INIT | Connect GitHub repo via AI Studio GitHub panel | `.git` directory is not initialized in this sandbox container |
+| Live Mainnet Autonomous Execution | BLOCKED | `server/jupiterAdapter.ts`, `server/engine.ts` | Gated | BLOCKED | `AUTOMATION_KMS_KEY`, dedicated RPC, funded vault | Refuses to simulate live execution success; paper execution runs on live market feeds |

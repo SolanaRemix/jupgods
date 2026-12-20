@@ -5,8 +5,12 @@ import {
   CandlestickChart,
   Cpu,
   Home,
+  Menu,
   OctagonX,
+  Plug,
+  Receipt,
   Settings,
+  ShieldCheck,
   Wallet,
 } from 'lucide-react';
 import type {
@@ -15,9 +19,12 @@ import type {
   StrategyId,
   TerminalState,
 } from '../shared/types.ts';
+import { AdminView } from './components/AdminView.tsx';
 import { AnalyticsView } from './components/AnalyticsView.tsx';
 import { AutopilotView } from './components/AutopilotView.tsx';
+import { BillingView } from './components/BillingView.tsx';
 import { HomeDesk } from './components/HomeDesk.tsx';
+import { ProvidersView } from './components/ProvidersView.tsx';
 import { SettingsView } from './components/SettingsView.tsx';
 import { SignalsView } from './components/SignalsView.tsx';
 import { TradeView } from './components/TradeView.tsx';
@@ -25,16 +32,19 @@ import { WalletView } from './components/WalletView.tsx';
 import { api } from './lib/api.ts';
 import { fmtPct, fmtPrice, shortAddr } from './lib/format.ts';
 
-type NavTab = 'HOME' | 'TRADE' | 'AUTOPILOT' | 'SIGNALS' | 'ANALYTICS' | 'WALLET' | 'SETTINGS';
+type NavTab = 'HOME' | 'TRADE' | 'AUTOPILOT' | 'SIGNALS' | 'ANALYTICS' | 'PROVIDERS' | 'BILLING' | 'WALLET' | 'ADMIN' | 'SETTINGS';
 
-const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: typeof Home }> = [
-  { id: 'HOME', label: 'Home', icon: Home },
-  { id: 'TRADE', label: 'Trade', icon: CandlestickChart },
-  { id: 'AUTOPILOT', label: 'Autopilot', icon: Cpu },
-  { id: 'SIGNALS', label: 'Signals', icon: Activity },
+const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: typeof Home; mobile?: boolean }> = [
+  { id: 'HOME', label: 'Home', icon: Home, mobile: true },
+  { id: 'TRADE', label: 'Trade', icon: CandlestickChart, mobile: true },
+  { id: 'AUTOPILOT', label: 'Auto', icon: Cpu, mobile: true },
+  { id: 'SIGNALS', label: 'Signals', icon: Activity, mobile: true },
   { id: 'ANALYTICS', label: 'Analytics', icon: BarChart3 },
-  { id: 'WALLET', label: 'Wallet', icon: Wallet },
-  { id: 'SETTINGS', label: 'Settings', icon: Settings },
+  { id: 'PROVIDERS', label: 'Providers', icon: Plug },
+  { id: 'BILLING', label: 'Billing', icon: Receipt },
+  { id: 'WALLET', label: 'Wallet', icon: Wallet, mobile: true },
+  { id: 'ADMIN', label: 'Admin', icon: ShieldCheck },
+  { id: 'SETTINGS', label: 'Settings', icon: Settings, mobile: true },
 ];
 
 export default function App() {
@@ -48,6 +58,7 @@ export default function App() {
   const [emergencyModal, setEmergencyModal] = useState(false);
   const [emergencyReason, setEmergencyReason] = useState('Operator initiated manual shutdown');
   const [sseConnected, setSseConnected] = useState(false);
+  const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
 
   const notify = useCallback((msg: string, tone: 'ok' | 'err') => {
     setToast({ msg, tone });
@@ -306,12 +317,26 @@ export default function App() {
           {activeTab === 'ANALYTICS' && (
             <AnalyticsView state={state} onStateUpdate={setState} onNotify={notify} />
           )}
+          {activeTab === 'PROVIDERS' && (
+            <ProvidersView state={state} onStateUpdate={setState} onNotify={notify} />
+          )}
+          {activeTab === 'BILLING' && (
+            <BillingView state={state} onStateUpdate={setState} onNotify={notify} />
+          )}
           {activeTab === 'WALLET' && (
             <WalletView
               state={state}
               connectedWallet={connectedWallet}
               onWalletChange={setConnectedWallet}
               onStateUpdate={setState}
+              onNotify={notify}
+            />
+          )}
+          {activeTab === 'ADMIN' && (
+            <AdminView
+              state={state}
+              onStateUpdate={setState}
+              onTriggerEmergency={() => setEmergencyModal(true)}
               onNotify={notify}
             />
           )}
@@ -324,16 +349,19 @@ export default function App() {
       {/* Mobile Bottom Thumb Navigation (<= 60px, >= 44px touch targets) */}
       <nav
         aria-label="Mobile navigation"
-        className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-[#080b11]/95 backdrop-blur-md border-t desk-hairline grid grid-cols-7 pb-safe"
+        className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-[#080b11]/95 backdrop-blur-md border-t desk-hairline grid grid-cols-6 pb-safe"
       >
-        {NAV_ITEMS.map((item) => {
+        {NAV_ITEMS.filter((i) => i.mobile && i.id !== 'SETTINGS').map((item) => {
           const Icon = item.icon;
           const active = activeTab === item.id;
           return (
             <button
               key={item.id}
               type="button"
-              onClick={() => setActiveTab(item.id)}
+              onClick={() => {
+                setActiveTab(item.id);
+                setMobileMoreOpen(false);
+              }}
               className={`min-h-[52px] flex flex-col items-center justify-center gap-0.5 text-[9px] font-medium cursor-pointer ${
                 active ? 'text-cyan-300' : 'text-slate-500'
               }`}
@@ -343,7 +371,55 @@ export default function App() {
             </button>
           );
         })}
+        <button
+          type="button"
+          onClick={() => setMobileMoreOpen((v) => !v)}
+          className={`min-h-[52px] flex flex-col items-center justify-center gap-0.5 text-[9px] font-medium cursor-pointer ${
+            mobileMoreOpen || !NAV_ITEMS.find((i) => i.id === activeTab)?.mobile || activeTab === 'SETTINGS'
+              ? 'text-cyan-300'
+              : 'text-slate-500'
+          }`}
+        >
+          <Menu className="h-4 w-4" />
+          <span>More</span>
+        </button>
       </nav>
+
+      {/* Mobile Overflow Sheet */}
+      {mobileMoreOpen && (
+        <div
+          className="md:hidden fixed inset-0 z-40 bg-black/70 backdrop-blur-sm flex items-end"
+          onClick={() => setMobileMoreOpen(false)}
+        >
+          <div
+            className="w-full bg-[#0a0e16] border-t desk-hairline rounded-t-xl p-4 pb-20 grid grid-cols-2 gap-2"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {NAV_ITEMS.filter((i) => !i.mobile || i.id === 'SETTINGS').map((item) => {
+              const Icon = item.icon;
+              const active = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => {
+                    setActiveTab(item.id);
+                    setMobileMoreOpen(false);
+                  }}
+                  className={`h-11 px-3 rounded-lg border flex items-center gap-2 text-xs font-medium cursor-pointer ${
+                    active
+                      ? 'bg-cyan-500/15 border-cyan-500/40 text-cyan-200'
+                      : 'bg-slate-900/80 border-slate-800 text-slate-200'
+                  }`}
+                >
+                  <Icon className="h-4 w-4" />
+                  {item.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* Emergency Stop Confirmation Modal */}
       {emergencyModal && (

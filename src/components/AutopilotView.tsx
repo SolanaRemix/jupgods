@@ -378,16 +378,34 @@ export function AutopilotView({
                   <td className="py-1.5 pr-2 text-right text-slate-400">
                     {job.attempts}/{job.maxAttempts}
                   </td>
-                  <td
-                    className={`py-1.5 text-right ${
-                      job.status === 'COMPLETED'
-                        ? 'text-emerald-400'
-                        : job.status === 'DEAD_LETTER'
-                          ? 'text-red-400'
-                          : 'text-amber-300'
-                    }`}
-                  >
-                    {job.status}
+                  <td className="py-1.5 text-right">
+                    {job.status === 'DEAD_LETTER' ? (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            const res = await api.retryJob(job.id);
+                            onStateUpdate(res.state);
+                            onNotify(`Requeued ${job.type} job`, 'ok');
+                          } catch (err) {
+                            onNotify(err instanceof Error ? err.message : 'Retry failed', 'err');
+                          }
+                        }}
+                        className="px-2 py-0.5 rounded border border-amber-500/40 bg-amber-500/10 text-amber-300 text-[10px] hover:bg-amber-500/20 cursor-pointer"
+                      >
+                        RETRY
+                      </button>
+                    ) : (
+                      <span
+                        className={
+                          job.status === 'COMPLETED'
+                            ? 'text-emerald-400'
+                            : 'text-amber-300'
+                        }
+                      >
+                        {job.status}
+                      </span>
+                    )}
                   </td>
                 </tr>
               ))}

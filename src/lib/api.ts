@@ -1,10 +1,15 @@
 import type {
+  AdminOverview,
   AiIntelligenceReport,
   BacktestRunResult,
+  BillingPlan,
   MarketSymbol,
   Position,
   PositionQuote,
   PositionSide,
+  ProviderPluginId,
+  ProviderPluginPublic,
+  SolFeeQuote,
   StrategyId,
   TerminalState,
 } from '../../shared/types.ts';
@@ -103,6 +108,16 @@ export const api = {
       '/api/wallet/automation/refresh',
       { method: 'POST' },
     ),
+  updateWithdrawalAllowlist: (addresses: string[]) =>
+    requestJson<{ withdrawalAllowlist: string[]; state: TerminalState }>(
+      '/api/wallet/automation/allowlist',
+      { method: 'POST', body: JSON.stringify({ addresses }) },
+    ),
+  retryJob: (id: string) =>
+    requestJson<{ job: TerminalState['jobs'][number]; state: TerminalState }>(
+      `/api/jobs/${encodeURIComponent(id)}/retry`,
+      { method: 'POST' },
+    ),
   verifyTx: (signature: string) =>
     requestJson<{
       confirmed: boolean;
@@ -123,4 +138,55 @@ export const api = {
     requestJson<TerminalState>('/api/notifications/read-all', { method: 'POST' }),
   resetPaperAccount: () =>
     requestJson<TerminalState>('/api/account/reset-paper', { method: 'POST' }),
+  toggleProviderPlugin: (id: ProviderPluginId, enabled: boolean) =>
+    requestJson<{ plugin: ProviderPluginPublic; state: TerminalState }>(
+      `/api/providers/${encodeURIComponent(id)}/toggle`,
+      { method: 'POST', body: JSON.stringify({ enabled }) },
+    ),
+  saveProviderCredential: (id: ProviderPluginId, apiKey: string) =>
+    requestJson<{ plugin: ProviderPluginPublic; state: TerminalState }>(
+      `/api/providers/${encodeURIComponent(id)}/credential`,
+      { method: 'POST', body: JSON.stringify({ apiKey }) },
+    ),
+  testProviderPlugin: (id: ProviderPluginId) =>
+    requestJson<{ connected: boolean; latencyMs: number; message: string; plugin: ProviderPluginPublic; state: TerminalState }>(
+      `/api/providers/${encodeURIComponent(id)}/test`,
+      { method: 'POST' },
+    ),
+  createBillingQuote: (planId: BillingPlan['id'], billingPeriod: 'MONTHLY' | 'ANNUAL') =>
+    requestJson<{ quote: SolFeeQuote; state: TerminalState }>('/api/billing/quote', {
+      method: 'POST',
+      body: JSON.stringify({ planId, billingPeriod }),
+    }),
+  verifyBillingPayment: (quoteId: string, txSignature: string) =>
+    requestJson<{ entry: TerminalState['billing']['ledger'][number]; state: TerminalState }>(
+      '/api/billing/verify-payment',
+      { method: 'POST', body: JSON.stringify({ quoteId, txSignature }) },
+    ),
+  getAdminOverview: (adminToken?: string) =>
+    requestJson<AdminOverview>('/api/admin/overview', {
+      headers: adminToken ? { 'x-admin-token': adminToken } : {},
+    }),
+  adminSetProviderAvailability: (id: ProviderPluginId, available: boolean, adminToken: string) =>
+    requestJson<{ plugin: ProviderPluginPublic; state: TerminalState }>(
+      `/api/admin/providers/${encodeURIComponent(id)}/availability`,
+      {
+        method: 'POST',
+        headers: { 'x-admin-token': adminToken },
+        body: JSON.stringify({ available }),
+      },
+    ),
+  adminUpdatePlan: (
+    id: BillingPlan['id'],
+    patch: Partial<Pick<BillingPlan, 'monthlyUsd' | 'platformTradingFeeBps' | 'promoDiscountPct' | 'active'>>,
+    adminToken: string,
+  ) =>
+    requestJson<{ plan: BillingPlan; state: TerminalState }>(
+      `/api/admin/billing/plans/${encodeURIComponent(id)}`,
+      {
+        method: 'PATCH',
+        headers: { 'x-admin-token': adminToken },
+        body: JSON.stringify(patch),
+      },
+    ),
 };

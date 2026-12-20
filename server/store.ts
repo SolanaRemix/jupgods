@@ -24,6 +24,8 @@ import {
   DEFAULT_STRATEGIES,
   STARTING_PAPER_EQUITY_USD,
 } from './config.ts';
+import { createDefaultBillingState, type StoredBillingState } from './billing.ts';
+import { createDefaultProviderPlugins, type StoredProviderPlugin } from './providers.ts';
 
 export interface PersistedState {
   startingEquityUsd: number;
@@ -61,6 +63,8 @@ export interface PersistedState {
     duplicatesBlocked: number;
   };
   usedIdempotencyKeys: string[];
+  providerPlugins: StoredProviderPlugin[];
+  billing: StoredBillingState;
 }
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
@@ -173,6 +177,8 @@ function createInitialState(): PersistedState {
       duplicatesBlocked: 0,
     },
     usedIdempotencyKeys: [],
+    providerPlugins: createDefaultProviderPlugins(),
+    billing: createDefaultBillingState(),
   };
   appendAuditInternal(state, {
     actor: 'system',
@@ -259,6 +265,22 @@ export class StateStore {
         const parsed = JSON.parse(raw) as PersistedState;
         const hasKmsKey = Boolean(process.env.AUTOMATION_KMS_KEY && process.env.AUTOMATION_KMS_KEY.length >= 32);
         parsed.automationWallet.kmsConfigured = hasKmsKey;
+        // Backwards-compatible hydration for newly added hard capital limits, plugins, and billing
+        if (!Number.isFinite(parsed.riskProfile?.maxTradingCapitalUsd)) {
+          parsed.riskProfile.maxTradingCapitalUsd = DEFAULT_RISK_PROFILE.maxTradingCapitalUsd;
+        }
+        if (!Number.isFinite(parsed.riskProfile?.maxCollateralPerPositionUsd)) {
+          parsed.riskProfile.maxCollateralPerPositionUsd = DEFAULT_RISK_PROFILE.maxCollateralPerPositionUsd;
+        }
+        if (!Number.isFinite(parsed.riskProfile?.maxTotalExposureUsd)) {
+          parsed.riskProfile.maxTotalExposureUsd = DEFAULT_RISK_PROFILE.maxTotalExposureUsd;
+        }
+        if (!Array.isArray(parsed.providerPlugins) || parsed.providerPlugins.length === 0) {
+          parsed.providerPlugins = createDefaultProviderPlugins();
+        }
+        if (!parsed.billing || !Array.isArray(parsed.billing.plans)) {
+          parsed.billing = createDefaultBillingState();
+        }
         return parsed;
       }
     } catch (err) {

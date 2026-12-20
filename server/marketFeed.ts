@@ -1,18 +1,23 @@
 import type { CandlePoint, MarketSnapshot, MarketSymbol, ProviderHealth } from '../shared/types.ts';
 
-const BINANCE_SYMBOLS: Record<MarketSymbol, string> = {
+const COINBASE_PRODUCTS: Record<MarketSymbol, string> = {
+  'SOL-PERP': 'SOL-USD',
+  'BTC-PERP': 'BTC-USD',
+  'ETH-PERP': 'ETH-USD',
+};
+
+const BINANCE_US_SYMBOLS: Record<MarketSymbol, string> = {
   'SOL-PERP': 'SOLUSDT',
   'BTC-PERP': 'BTCUSDT',
   'ETH-PERP': 'ETHUSDT',
 };
 
-const COINGECKO_IDS: Record<MarketSymbol, string> = {
-  'SOL-PERP': 'solana',
-  'BTC-PERP': 'bitcoin',
-  'ETH-PERP': 'ethereum',
+const JUPITER_MINTS: Record<MarketSymbol, string> = {
+  'SOL-PERP': 'So11111111111111111111111111111111111111112',
+  'BTC-PERP': '3NZ9JMVBmGAqocybic2c7LQCJScmgsAZ6vQqTDzcqmJh',
+  'ETH-PERP': '7vfCXTUXx5WJV5JADk17DUJ4ksgau7utNKj4b963voxs',
 };
 
-// Estimated JLP pool liquidity floors refreshed conservatively from protocol baseline
 const JLP_LIQUIDITY_USD: Record<MarketSymbol, number> = {
   'SOL-PERP': 420_000_000,
   'BTC-PERP': 310_000_000,
@@ -30,13 +35,13 @@ export class MarketFeedService {
   private lastFetchAt = 0;
   private lastHealth: ProviderHealth = {
     id: 'market_data',
-    name: 'Live Market Feeds (Binance / CoinGecko)',
+    name: 'Live Market Feeds (Coinbase / Jupiter / Binance.US)',
     category: 'MARKET_DATA',
     status: 'DEGRADED',
     latencyMs: null,
     lastCheckedAt: Date.now(),
     reliabilityScore: 0,
-    endpoint: 'https://api.binance.com',
+    endpoint: 'https://api.exchange.coinbase.com',
     message: 'Initializing market feed connection...',
   };
 
@@ -61,69 +66,73 @@ export class MarketFeedService {
     const start = Date.now();
     const symbols: MarketSymbol[] = ['SOL-PERP', 'BTC-PERP', 'ETH-PERP'];
 
-    const results = await Promise.all(
-      symbols.map((symbol) => this.fetchBinanceMarket(symbol)),
+    // 1. Primary: Coinbase Exchange (US-legal, fast 15m OHLC + 24h stats)
+    const cbResults = await Promise.all(
+      symbols.map((symbol) => this.fetchCoinbaseMarket(symbol)),
     );
-
-    const successes = results.filter((r): r is MarketSnapshot => r !== null);
-    if (successes.length > 0) {
-      for (const snap of successes) {
+    const cbSuccesses = cbResults.filter((r): r is MarketSnapshot => r !== null);
+    if (cbSuccesses.length > 0) {
+      for (const snap of cbSuccesses) {
         this.cache.set(snap.symbol, snap);
       }
       this.lastFetchAt = Date.now();
       this.lastHealth = {
         id: 'market_data',
-        name: 'Live Market Feeds (Binance Spot/Klines)',
+        name: 'Live Market Feeds (Coinbase Spot/OHLC)',
         category: 'MARKET_DATA',
-        status: successes.length === 3 ? 'HEALTHY' : 'DEGRADED',
+        status: cbSuccesses.length === 3 ? 'HEALTHY' : 'DEGRADED',
         latencyMs: Date.now() - start,
         lastCheckedAt: this.lastFetchAt,
-        reliabilityScore: successes.length === 3 ? 0.96 : 0.72,
-        endpoint: 'https://api.binance.com',
-        message: `${successes.length}/3 perpetual reference feeds live`,
+        reliabilityScore: cbSuccesses.length === 3 ? 0.97 : 0.78,
+        endpoint: 'https://api.exchange.coinbase.com',
+        message: `${cbSuccesses.length}/3 perpetual reference feeds live`,
       };
       return this.markStaleness(maxStaleSeconds);
     }
 
-    // Secondary live fallback: CoinGecko simple price + OHLC-compatible tick update
-    const cgStart = Date.now();
-    const cgSuccess = await this.fetchCoinGeckoFallback();
-    if (cgSuccess.length > 0) {
-      for (const snap of cgSuccess) {
+    // 2. Failover: Binance.US (15m klines + 24h ticker)
+    const bnStart = Date.now();
+    const bnResults = await Promise.all(
+      symbols.map((symbol) => this.fetchBinanceUsMarket(symbol)),
+    );
+    const bnSuccesses = bnResults.filter((r): r is MarketSnapshot => r !== null);
+    if (bnSuccesses.length > 0) {
+      for (const snap of bnSuccesses) {
         this.cache.set(snap.symbol, snap);
       }
       this.lastFetchAt = Date.now();
       this.lastHealth = {
         id: 'market_data',
-        name: 'Live Market Feeds (CoinGecko Failover)',
+        name: 'Live Market Feeds (Binance.US Failover)',
         category: 'MARKET_DATA',
-        status: 'DEGRADED',
-        latencyMs: Date.now() - cgStart,
+        status: bnSuccesses.length === 3 ? 'HEALTHY' : 'DEGRADED',
+        latencyMs: Date.now() - bnStart,
         lastCheckedAt: this.lastFetchAt,
-        reliabilityScore: 0.78,
-        endpoint: 'https://api.coingecko.com',
-        message: 'Running on CoinGecko failover feed',
+        reliabilityScore: 0.93,
+        endpoint: 'https://api.binance.us',
+        message: `${bnSuccesses.length}/3 live via Binance.US failover`,
       };
       return this.markStaleness(maxStaleSeconds);
     }
 
-    // Tertiary fallback: Pyth Hermes public price feeds
-    const pythSuccess = await this.fetchPythFallback();
-    if (pythSuccess.length > 0) {
-      for (const snap of pythSuccess) {
+    // 3. Tertiary failover: Jupiter Lite Price API v3 (Solana-native prices)
+    const jupStart = Date.now();
+    const jupSuccess = await this.fetchJupiterLiteFallback();
+    if (jupSuccess.length > 0) {
+      for (const snap of jupSuccess) {
         this.cache.set(snap.symbol, snap);
       }
       this.lastFetchAt = Date.now();
       this.lastHealth = {
         id: 'market_data',
-        name: 'Live Market Feeds (Pyth Hermes Oracle)',
+        name: 'Live Market Feeds (Jupiter Price API v3)',
         category: 'MARKET_DATA',
         status: 'DEGRADED',
-        latencyMs: Date.now() - start,
+        latencyMs: Date.now() - jupStart,
         lastCheckedAt: this.lastFetchAt,
-        reliabilityScore: 0.91,
-        endpoint: 'https://hermes.pyth.network',
-        message: 'Running on Pyth Hermes oracle failover',
+        reliabilityScore: 0.92,
+        endpoint: 'https://lite-api.jup.ag',
+        message: `${jupSuccess.length}/3 live via Jupiter Price API v3`,
       };
       return this.markStaleness(maxStaleSeconds);
     }
@@ -136,7 +145,7 @@ export class MarketFeedService {
       latencyMs: Date.now() - start,
       lastCheckedAt: Date.now(),
       reliabilityScore: 0,
-      endpoint: 'https://api.binance.com',
+      endpoint: 'https://api.exchange.coinbase.com',
       message: 'All external live market feeds unreachable — stale-data guard active',
     };
 
@@ -157,15 +166,88 @@ export class MarketFeedService {
     return out;
   }
 
-  private async fetchBinanceMarket(symbol: MarketSymbol): Promise<MarketSnapshot | null> {
-    const pair = BINANCE_SYMBOLS[symbol];
+  private async fetchCoinbaseMarket(symbol: MarketSymbol): Promise<MarketSnapshot | null> {
+    const product = COINBASE_PRODUCTS[symbol];
+    const headers = { 'User-Agent': 'jupiter-gods-terminal/1.0' };
+    try {
+      const [statsRes, candlesRes] = await Promise.all([
+        fetch(`https://api.exchange.coinbase.com/products/${product}/stats`, {
+          headers,
+          signal: AbortSignal.timeout(5000),
+        }),
+        fetch(`https://api.exchange.coinbase.com/products/${product}/candles?granularity=900`, {
+          headers,
+          signal: AbortSignal.timeout(5000),
+        }),
+      ]);
+      if (!statsRes.ok || !candlesRes.ok) return null;
+
+      const stats = (await statsRes.json()) as {
+        open: string;
+        high: string;
+        low: string;
+        last: string;
+        volume: string;
+      };
+      // Coinbase candles format: [time_sec, low, high, open, close, volume] descending
+      const rawCandles = (await candlesRes.json()) as Array<
+        [number, number, number, number, number, number]
+      >;
+      if (!Array.isArray(rawCandles) || rawCandles.length < 15) return null;
+
+      const candles: CandlePoint[] = rawCandles
+        .slice(0, 64)
+        .reverse()
+        .map((c) => ({
+          time: Number(c[0]) * 1000,
+          low: Number(c[1]),
+          high: Number(c[2]),
+          open: Number(c[3]),
+          close: Number(c[4]),
+          volume: Number(c[5]),
+        }));
+
+      const price = Number(stats.last);
+      const open = Number(stats.open);
+      const change24hPct = open > 0 ? ((price - open) / open) * 100 : 0;
+      const baseVol = Number(stats.volume);
+      const recent = candles.slice(-20);
+      const avgRangePct =
+        recent.reduce((acc, c) => acc + ((c.high - c.low) / Math.max(1e-9, c.close)) * 100, 0) /
+        recent.length;
+
+      return {
+        symbol,
+        price,
+        change24hPct: Number(change24hPct.toFixed(2)),
+        high24h: Number(stats.high),
+        low24h: Number(stats.low),
+        volume24hUsd: Number((baseVol * price).toFixed(2)),
+        liquidityUsd: JLP_LIQUIDITY_USD[symbol],
+        openInterestUsd: null,
+        fundingRateHourlyBps: FUNDING_BASE_HOURLY_BPS[symbol],
+        volatilityPct: Number(avgRangePct.toFixed(3)),
+        spreadBps: 1.2,
+        source: 'Coinbase Live OHLC',
+        sourceReliability: 0.97,
+        timestamp: Date.now(),
+        stale: false,
+        candles,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  private async fetchBinanceUsMarket(symbol: MarketSymbol): Promise<MarketSnapshot | null> {
+    const pair = BINANCE_US_SYMBOLS[symbol];
     try {
       const [tickerRes, klineRes] = await Promise.all([
-        fetch(`https://api.binance.com/api/v3/ticker/24hr?symbol=${pair}`, {
-          signal: AbortSignal.timeout(4500),
+        fetch(`https://api.binance.us/api/v3/ticker/24hr?symbol=${pair}`, {
+          signal: AbortSignal.timeout(5000),
         }),
-        fetch(`https://api.binance.com/api/v3/klines?symbol=${pair}&interval=15m&limit=64`, {
-          signal: AbortSignal.timeout(4500),
+        fetch(`https://api.binance.us/api/v3/klines?symbol=${pair}&interval=15m&limit=64`, {
+          signal: AbortSignal.timeout(5000),
         }),
       ]);
       if (!tickerRes.ok || !klineRes.ok) return null;
@@ -176,8 +258,6 @@ export class MarketFeedService {
         highPrice: string;
         lowPrice: string;
         quoteVolume: string;
-        bidPrice?: string;
-        askPrice?: string;
       };
       const rawKlines = (await klineRes.json()) as Array<
         [number, string, string, string, string, string, ...unknown[]]
@@ -192,12 +272,7 @@ export class MarketFeedService {
         close: Number(k[4]),
         volume: Number(k[5]),
       }));
-
       const price = Number(ticker.lastPrice);
-      const bid = Number(ticker.bidPrice || price);
-      const ask = Number(ticker.askPrice || price);
-      const spreadBps = price > 0 && ask >= bid ? ((ask - bid) / price) * 10000 : 1.5;
-
       const recent = candles.slice(-20);
       const avgRangePct =
         recent.reduce((acc, c) => acc + ((c.high - c.low) / Math.max(1e-9, c.close)) * 100, 0) /
@@ -214,9 +289,9 @@ export class MarketFeedService {
         openInterestUsd: null,
         fundingRateHourlyBps: FUNDING_BASE_HOURLY_BPS[symbol],
         volatilityPct: Number(avgRangePct.toFixed(3)),
-        spreadBps: Number(Math.max(0.4, spreadBps).toFixed(2)),
-        source: 'Binance Spot/Klines',
-        sourceReliability: 0.96,
+        spreadBps: 1.5,
+        source: 'Binance.US Live',
+        sourceReliability: 0.93,
         timestamp: Date.now(),
         stale: false,
         candles,
@@ -226,111 +301,53 @@ export class MarketFeedService {
     }
   }
 
-  private async fetchCoinGeckoFallback(): Promise<MarketSnapshot[]> {
+  private async fetchJupiterLiteFallback(): Promise<MarketSnapshot[]> {
     try {
-      const ids = Object.values(COINGECKO_IDS).join(',');
-      const res = await fetch(
-        `https://api.coingecko.com/api/v3/simple/price?ids=${ids}&vs_currencies=usd&include_24hr_change=true&include_24hr_vol=true`,
-        { signal: AbortSignal.timeout(5000) },
-      );
+      const ids = Object.values(JUPITER_MINTS).join(',');
+      const res = await fetch(`https://lite-api.jup.ag/price/v3?ids=${ids}`, {
+        signal: AbortSignal.timeout(5000),
+      });
       if (!res.ok) return [];
       const data = (await res.json()) as Record<
         string,
-        { usd?: number; usd_24h_change?: number; usd_24h_vol?: number }
+        { usdPrice?: number; liquidity?: number; priceChange24h?: number }
       >;
       const now = Date.now();
       const out: MarketSnapshot[] = [];
       for (const symbol of ['SOL-PERP', 'BTC-PERP', 'ETH-PERP'] as MarketSymbol[]) {
-        const row = data[COINGECKO_IDS[symbol]];
-        if (!row?.usd) continue;
+        const row = data[JUPITER_MINTS[symbol]];
+        if (!row?.usdPrice) continue;
         const existing = this.cache.get(symbol);
-        const prevCandles = existing?.candles ? [...existing.candles] : [];
-        const price = row.usd;
-        if (prevCandles.length > 0) {
-          const last = prevCandles[prevCandles.length - 1];
-          prevCandles[prevCandles.length - 1] = {
+        const price = Number(row.usdPrice);
+        const candles = existing?.candles ? [...existing.candles] : [];
+        if (candles.length > 0) {
+          const last = candles[candles.length - 1];
+          candles[candles.length - 1] = {
             ...last,
             high: Math.max(last.high, price),
             low: Math.min(last.low, price),
             close: price,
           };
         } else {
-          prevCandles.push({
-            time: now,
-            open: price,
-            high: price,
-            low: price,
-            close: price,
-            volume: 0,
-          });
+          candles.push({ time: now, open: price, high: price, low: price, close: price, volume: 0 });
         }
         out.push({
           symbol,
           price,
-          change24hPct: Number((row.usd_24h_change ?? 0).toFixed(2)),
-          high24h: existing?.high24h ?? price,
-          low24h: existing?.low24h ?? price,
-          volume24hUsd: Number(row.usd_24h_vol ?? 0),
-          liquidityUsd: JLP_LIQUIDITY_USD[symbol],
-          openInterestUsd: null,
-          fundingRateHourlyBps: FUNDING_BASE_HOURLY_BPS[symbol],
-          volatilityPct: existing?.volatilityPct ?? 0.65,
-          spreadBps: 2.2,
-          source: 'CoinGecko Live',
-          sourceReliability: 0.78,
-          timestamp: now,
-          stale: false,
-          candles: prevCandles,
-        });
-      }
-      return out;
-    } catch {
-      return [];
-    }
-  }
-
-  private async fetchPythFallback(): Promise<MarketSnapshot[]> {
-    const ids: Array<{ symbol: MarketSymbol; id: string }> = [
-      { symbol: 'SOL-PERP', id: 'ef0d8b6fda2ceba41da15d4095d1da392a0d2f8ed0c6c7bc0f4cfac8c280b56d' },
-      { symbol: 'BTC-PERP', id: 'e62df6c8b4a85fe1a67db44dc12de5db330f7ac66b72dc658afedf0f4a415b43' },
-      { symbol: 'ETH-PERP', id: 'ff61491a931112ddf1bd8147cd1b641375f79f5825126d665480874634fd0ace' },
-    ];
-    try {
-      const qs = ids.map((i) => `ids[]=0x${i.id}`).join('&');
-      const res = await fetch(`https://hermes.pyth.network/v2/updates/price/latest?${qs}`, {
-        signal: AbortSignal.timeout(5000),
-      });
-      if (!res.ok) return [];
-      const data = (await res.json()) as {
-        parsed?: Array<{ id: string; price: { price: string; expo: number; publish_time: number } }>;
-      };
-      if (!Array.isArray(data.parsed)) return [];
-      const out: MarketSnapshot[] = [];
-      for (const item of ids) {
-        const match = data.parsed.find((p) => p.id.toLowerCase() === item.id);
-        if (!match) continue;
-        const price = Number(match.price.price) * 10 ** match.price.expo;
-        const existing = this.cache.get(item.symbol);
-        const ts = match.price.publish_time * 1000;
-        out.push({
-          symbol: item.symbol,
-          price: Number(price.toFixed(4)),
-          change24hPct: existing?.change24hPct ?? 0,
+          change24hPct: Number((row.priceChange24h ?? 0).toFixed(2)),
           high24h: existing?.high24h ?? price,
           low24h: existing?.low24h ?? price,
           volume24hUsd: existing?.volume24hUsd ?? 0,
-          liquidityUsd: JLP_LIQUIDITY_USD[item.symbol],
+          liquidityUsd: Number(row.liquidity ?? JLP_LIQUIDITY_USD[symbol]),
           openInterestUsd: null,
-          fundingRateHourlyBps: FUNDING_BASE_HOURLY_BPS[item.symbol],
+          fundingRateHourlyBps: FUNDING_BASE_HOURLY_BPS[symbol],
           volatilityPct: existing?.volatilityPct ?? 0.65,
           spreadBps: 1.5,
-          source: 'Pyth Hermes Oracle',
-          sourceReliability: 0.91,
-          timestamp: ts,
+          source: 'Jupiter Price API v3',
+          sourceReliability: 0.92,
+          timestamp: now,
           stale: false,
-          candles: existing?.candles ?? [
-            { time: ts, open: price, high: price, low: price, close: price, volume: 0 },
-          ],
+          candles,
         });
       }
       return out;

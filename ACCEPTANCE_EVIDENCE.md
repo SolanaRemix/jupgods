@@ -1,24 +1,23 @@
-# ACCEPTANCE_EVIDENCE.md
+# JUPITER GODS — Acceptance Evidence (V1.0.0)
 
-| # | Criterion | Status | Evidence |
-| :--- | :--- | :--- | :--- |
-| 1 | Application builds successfully | VERIFIED | `vite build` + `tsc --noEmit` |
-| 2 | Mobile interface works | VERIFIED | Fixed thumb nav (`<= 56px`), responsive 1-col mobile / 3-col desktop Night Desk |
-| 3 | Wallet connects | INTEGRATED | `src/lib/wallet.ts` + `/api/wallet/verify` Ed25519 check |
-| 4 | Real market data received | VERIFIED | `/server/marketFeed.ts` live Binance/CoinGecko/Pyth feeds |
-| 5 | Jupiter API contract verified | IMPLEMENTED | `PERPHjGBqRHArX4DySjwM6UJHiR3sWAatqfdBS2qQJu` JLP specs & quote engine |
-| 6 | Manual trade construction works | VERIFIED | `TradeView.tsx` + `/api/quote` + `/api/positions/open` |
-| 7 | Real signing works (autonomous) | BLOCKED | Awaiting `AUTOMATION_KMS_KEY` and funded mainnet vault |
-| 8 | Transaction confirmation verified | IMPLEMENTED | `/api/tx/verify` uses Solana `getSignatureStatuses` |
-| 9 | Position reconciliation works | IMPLEMENTED | Background 12s monitor updates mark price, borrow, liquidation & TP/SL |
-| 10 | Background workers survive restarts | VERIFIED | Atomic temp-file write + rename in `data/jupiter-gods-state.json` |
-| 11 | Risk limits enforced server-side | TESTED | `tests/core.test.ts` verifies 12 hard gates |
-| 12 | Full automation authorization verified | BLOCKED | Pending mainnet KMS signer provisioning |
-| 13 | Automatic close verified | TESTED | TP/SL, max-hold, and liquidation guard run even when paused |
-| 14 | Conditional reopening verified | TESTED | Cooldown and max reopens/day enforced in `server/riskEngine.ts` |
-| 15 | Emergency shutdown works | VERIFIED | Modal + `/api/emergency-stop` halts entries; manual closes remain enabled |
-| 16 | Audit records complete | VERIFIED | SHA-256 hash chain tested against tampering |
-| 17 | Database backups / DDL tested | IMPLEMENTED | 22-table SQL DDL in `migrations/001_initial_schema.sql` |
-| 18 | Deployment healthy | VERIFIED | `/api/health` and Dockerfile prepared |
-| 19 | Critical tests pass | TESTED | `npm test` (`vitest run`) |
-| 20 | Documentation matches actual build | VERIFIED | All 8 markdown docs generated accurately |
+## Automated Build & Test Verification
+- `npm test` (`vitest run`): **2 test files passed, 18/18 tests passed** (`tests/core.test.ts`: 7/7, `tests/lifecycle.test.ts`: 11/11).
+- `compile_applet` (Vite production build): **Build succeeded**.
+- `lint_applet` (`tsc --noEmit`): **0 errors**.
+
+## Live Infrastructure & Protocol Verification
+- **Jupiter Perpetuals V2 On-Chain Program**: `PERPHjGBqRHArX4DySjwM6UJHiR3sWAatqfdBS2qQJu` verified executable on Solana Mainnet via live RPC `getAccountInfo`.
+- **Market Feeds**: US-accessible live pricing via Coinbase Exchange (`api.exchange.coinbase.com`), Binance.US fallback, and Jupiter Lite Price API v3 (`lite-api.jup.ag/price/v3`).
+- **Audit Chain**: SHA-256 hash-chained audit logs verified intact across boot reconciliation, wallet, risk, provider, billing, and admin actions.
+
+## Security & Custody Evidence
+- **Hard User Capital Limits**: Verified that account equity above `maxTradingCapitalUsd` is never treated as authorized trading capital.
+- **No Plaintext Secrets**: Provider API credentials and automation signing keys use AES-256-GCM envelope encryption (`PROVIDER_VAULT_KEY` / `AUTOMATION_KMS_KEY`); decrypted key buffers are zeroized in `finally` blocks.
+- **Admin RBAC**: Mutating `/api/admin/*` routes enforce timing-safe bearer/`x-admin-token` verification against `ADMIN_SECRET_TOKEN` (>=16 chars) and reject unauthorized requests with HTTP `403`. Admins cannot override user capital limits or access signing keys.
+- **4-Way Fee Separation**: Jupiter protocol fees, Solana network fees, third-party provider fees, and JUPITER GODS platform fees are tracked separately.
+
+## Genuine External Blockers (Honest Disclosure)
+1. **Live Mainnet Autonomous Broadcast — BLOCKED**: Requires `AUTOMATION_KMS_KEY` (or external KMS/HSM), dedicated Solana RPC (`SOLANA_RPC_URL`), and a funded isolated automation vault wallet. No fake mainnet execution success is ever emitted.
+2. **GitHub Repository / PR Sync — BLOCKED**: `.git` is not initialized inside the AI Studio container. Connect a GitHub repository via the AI Studio GitHub panel to commit and open pull requests.
+3. **Production Treasury & Admin Secrets — CONFIGURATION REQUIRED**: Set `PLATFORM_TREASURY_ADDRESS` and `ADMIN_SECRET_TOKEN` in production environment variables before accepting real SOL subscription payments or enabling admin mutations.
+4. **PostgreSQL Hosting — CONFIGURATION REQUIRED**: Local atomic JSON store (`data/jupiter-gods-state.json`) runs cleanly for single-instance operation; apply `migrations/001_initial_schema.sql` to a hosted PostgreSQL instance for multi-worker deployment.

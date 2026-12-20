@@ -230,10 +230,42 @@ export function WalletView({
                   {vault.liveBroadcastAllowed ? 'ENABLED' : 'BLOCKED'}
                 </span>
               </div>
+              <div className="flex justify-between gap-2">
+                <span className="font-sans text-slate-400">Withdrawal Allowlist</span>
+                <span className="text-slate-300 text-right">
+                  {vault.withdrawalAllowlist.length > 0
+                    ? `${vault.withdrawalAllowlist.length} verified address${vault.withdrawalAllowlist.length === 1 ? '' : 'es'}`
+                    : 'None configured'}
+                </span>
+              </div>
             </div>
             {vault.liveBroadcastBlocker && (
               <p className="text-[11px] text-amber-200/90">{vault.liveBroadcastBlocker}</p>
             )}
+            <div className="space-y-1.5">
+              <label className="text-[10px] text-slate-400 block">
+                Withdrawal Allowlist (comma-separated Solana public keys)
+              </label>
+              <input
+                type="text"
+                defaultValue={vault.withdrawalAllowlist.join(', ')}
+                onBlur={async (e) => {
+                  const list = e.target.value
+                    .split(',')
+                    .map((s) => s.trim())
+                    .filter(Boolean);
+                  try {
+                    const res = await api.updateWithdrawalAllowlist(list);
+                    onStateUpdate(res.state);
+                    onNotify(`Saved ${res.withdrawalAllowlist.length} allowlisted address(es)`, 'ok');
+                  } catch (err) {
+                    onNotify(err instanceof Error ? err.message : 'Invalid address', 'err');
+                  }
+                }}
+                placeholder="Paste verified Solana address(es), save on blur"
+                className="w-full h-9 px-2.5 rounded bg-slate-950 border border-slate-800 text-[11px] font-mono text-white"
+              />
+            </div>
             <div className="flex gap-2">
               <button
                 type="button"

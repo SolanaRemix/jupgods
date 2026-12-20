@@ -36,16 +36,61 @@ export function SettingsView({ state, onStateUpdate, onNotify }: SettingsViewPro
 
   return (
     <div className="space-y-3">
+      {/* Hard User Capital Control Summary */}
+      <div className="desk-panel rounded-lg p-4 space-y-2">
+        <div className="flex items-center justify-between border-b desk-hairline pb-2">
+          <h2 className="text-sm font-semibold text-white">Capital Control Ledger (Hard User Limits)</h2>
+          <span className="text-[10px] font-mono text-cyan-300">AI & Admin cannot override</span>
+        </div>
+        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3 text-xs font-mono tabular-nums">
+          <div>
+            <div className="text-[10px] font-sans text-slate-500">Available Capital</div>
+            <div className="text-white">${state.account.availableCollateralUsd.toFixed(2)}</div>
+          </div>
+          <div>
+            <div className="text-[10px] font-sans text-slate-500">Allocated Capital</div>
+            <div className="text-slate-200">${state.account.allocatedCollateralUsd.toFixed(2)}</div>
+          </div>
+          <div>
+            <div className="text-[10px] font-sans text-slate-500">Capital at Risk</div>
+            <div className="text-amber-300">${state.account.capitalAtRiskUsd.toFixed(2)}</div>
+          </div>
+          <div>
+            <div className="text-[10px] font-sans text-slate-500">Unrealized P&amp;L</div>
+            <div className={state.account.unrealizedPnlUsd >= 0 ? 'text-emerald-400' : 'text-red-400'}>
+              {state.account.unrealizedPnlUsd >= 0 ? '+' : ''}${state.account.unrealizedPnlUsd.toFixed(2)}
+            </div>
+          </div>
+          <div>
+            <div className="text-[10px] font-sans text-slate-500">Realized P&amp;L</div>
+            <div className={state.account.realizedPnlUsd >= 0 ? 'text-emerald-400' : 'text-red-400'}>
+              {state.account.realizedPnlUsd >= 0 ? '+' : ''}${state.account.realizedPnlUsd.toFixed(2)}
+            </div>
+          </div>
+          <div>
+            <div className="text-[10px] font-sans text-slate-500">Reserved Collat.</div>
+            <div className="text-slate-300">${state.account.reservedCollateralUsd.toFixed(2)}</div>
+          </div>
+          <div>
+            <div className="text-[10px] font-sans text-slate-500">Trading Capacity</div>
+            <div className="text-cyan-300">${state.account.availableTradingCapacityUsd.toFixed(0)}</div>
+          </div>
+        </div>
+      </div>
+
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-3">
         {/* 12-Limit Server-Side Risk Engine */}
         <div className="desk-panel rounded-lg p-4 lg:col-span-6 space-y-3">
           <div className="flex items-center justify-between border-b desk-hairline pb-2">
-            <h2 className="text-sm font-semibold text-white">Risk Engine Parameters (12 Hard Gates)</h2>
+            <h2 className="text-sm font-semibold text-white">Capital &amp; Risk Engine Parameters</h2>
             <span className="text-[10px] font-mono text-emerald-400">Enforced server-side</span>
           </div>
 
           <div className="grid grid-cols-2 gap-3 text-xs">
             {[
+              { key: 'maxTradingCapitalUsd', label: 'Max Trading Capital ($)', val: rp.maxTradingCapitalUsd },
+              { key: 'maxCollateralPerPositionUsd', label: 'Max Collat. / Position ($)', val: rp.maxCollateralPerPositionUsd },
+              { key: 'maxTotalExposureUsd', label: 'Max Total Exposure ($)', val: rp.maxTotalExposureUsd },
               { key: 'maxDailyLossUsd', label: 'Max Daily Loss ($)', val: rp.maxDailyLossUsd },
               { key: 'maxWeeklyLossUsd', label: 'Max Weekly Loss ($)', val: rp.maxWeeklyLossUsd },
               { key: 'maxCollateralAllocationPct', label: 'Max Collateral Alloc (%)', val: rp.maxCollateralAllocationPct },

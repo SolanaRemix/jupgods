@@ -11,9 +11,30 @@ export function computeAccountSummary(state: PersistedState): AccountSummary {
   const openPositions = state.positions.filter((p) => p.status === 'OPEN' || p.status === 'CLOSING');
   const unrealizedPnlUsd = openPositions.reduce((acc, p) => acc + p.unrealizedPnlUsd, 0);
   const allocatedCollateralUsd = openPositions.reduce((acc, p) => acc + p.collateralUsd, 0);
+  const reservedCollateralUsd = openPositions
+    .filter((p) => p.status === 'CLOSING')
+    .reduce((acc, p) => acc + p.collateralUsd, 0);
   const activeExposureUsd = openPositions.reduce((acc, p) => acc + p.sizeUsd, 0);
   const equityUsd = state.startingEquityUsd + state.realizedPnlUsd + unrealizedPnlUsd;
-  const availableCollateralUsd = Math.max(0, equityUsd - allocatedCollateralUsd);
+
+  // Hard limit: user-selected maximum trading capital is never overridden by account balance or AI.
+  const configuredMaxCap = Number.isFinite(state.riskProfile.maxTradingCapitalUsd)
+    ? Math.max(0, state.riskProfile.maxTradingCapitalUsd)
+    : equityUsd;
+  const authorizedCapitalUsd = Math.min(Math.max(0, equityUsd), configuredMaxCap);
+  const availableCollateralUsd = Math.max(0, authorizedCapitalUsd - allocatedCollateralUsd);
+  const capitalAtRiskUsd = openPositions.reduce((acc, p) => {
+    const slRisk =
+      p.stopLossPrice && p.entryPrice > 0
+        ? Math.abs(p.entryPrice - p.stopLossPrice) / p.entryPrice * p.sizeUsd
+        : p.collateralUsd;
+    return acc + Math.min(p.collateralUsd, slRisk);
+  }, 0);
+  const configuredMaxTotalExp = Number.isFinite(state.riskProfile.maxTotalExposureUsd)
+    ? Math.max(0, state.riskProfile.maxTotalExposureUsd)
+    : 10000;
+  const availableTradingCapacityUsd = Math.max(0, configuredMaxTotalExp - activeExposureUsd);
+
   if (equityUsd > state.peakEquityUsd) {
     state.peakEquityUsd = equityUsd;
   }
@@ -34,8 +55,12 @@ export function computeAccountSummary(state: PersistedState): AccountSummary {
   return {
     startingEquityUsd: Number(state.startingEquityUsd.toFixed(2)),
     equityUsd: Number(equityUsd.toFixed(2)),
+    authorizedCapitalUsd: Number(authorizedCapitalUsd.toFixed(2)),
     availableCollateralUsd: Number(availableCollateralUsd.toFixed(2)),
     allocatedCollateralUsd: Number(allocatedCollateralUsd.toFixed(2)),
+    reservedCollateralUsd: Number(reservedCollateralUsd.toFixed(2)),
+    capitalAtRiskUsd: Number(capitalAtRiskUsd.toFixed(2)),
+    availableTradingCapacityUsd: Number(availableTradingCapacityUsd.toFixed(2)),
     unrealizedPnlUsd: Number(unrealizedPnlUsd.toFixed(2)),
     realizedPnlUsd: Number(state.realizedPnlUsd.toFixed(2)),
     dailyPnlUsd: Number(state.dailyPnlUsd.toFixed(2)),
@@ -132,6 +157,14 @@ export function buildRiskChecks(
       severity: openCount >= rp.maxOpenPositions ? 'WARN' : 'OK',
     },
     {
+      id: 'max_trading_capital',
+      label: 'Authorized Trading Capital',
+      limitText: `$${rp.maxTradingCapitalUsd.toFixed(0)} hard cap`,
+      currentText: `$${acct.allocatedCollateralUsd.toFixed(0)} / $${acct.authorizedCapitalUsd.toFixed(0)}`,
+      passed: acct.allocatedCollateralUsd <= acct.authorizedCapitalUsd,
+      severity: acct.allocatedCollateralUsd > acct.authorizedCapitalUsd ? 'BLOCK' : 'OK',
+    },
+    {
       id: 'collateral_alloc',
       label: 'Collateral Allocation',
       limitText: `${rp.maxCollateralAllocationPct}%`,
@@ -212,8 +245,20 @@ export function evaluateRiskApproval(params: {
     reasons.push(`Slippage ${slippageBps} bps exceeds cap (${rp.maxSlippageBps} bps).`);
   }
 
+  if (Number.isFinite(rp.maxCollateralPerPositionUsd) && collateralUsd > rp.maxCollateralPerPositionUsd) {
+    reasons.push(
+      `Collateral $${collateralUsd.toFixed(2)} exceeds per-position hard cap ($${rp.maxCollateralPerPositionUsd.toFixed(2)}).`,
+    );
+  }
+
+  if (acct.allocatedCollateralUsd + collateralUsd > rp.maxTradingCapitalUsd) {
+    reasons.push(
+      `Projected allocated collateral ($${(acct.allocatedCollateralUsd + collateralUsd).toFixed(2)}) exceeds hard max trading capital ($${rp.maxTradingCapitalUsd.toFixed(2)}).`,
+    );
+  }
+
   if (collateralUsd > acct.availableCollateralUsd) {
-    reasons.push(`Insufficient available collateral ($${acct.availableCollateralUsd.toFixed(2)}).`);
+    reasons.push(`Insufficient authorized available collateral ($${acct.availableCollateralUsd.toFixed(2)}).`);
   }
 
   const projectedAllocPct =
@@ -233,6 +278,12 @@ export function evaluateRiskApproval(params: {
   if (marketExposure + sizeUsd > rp.maxMarketExposureUsd) {
     reasons.push(
       `Market exposure ($${(marketExposure + sizeUsd).toFixed(0)}) exceeds cap ($${rp.maxMarketExposureUsd.toFixed(0)}).`,
+    );
+  }
+
+  if (Number.isFinite(rp.maxTotalExposureUsd) && acct.activeExposureUsd + sizeUsd > rp.maxTotalExposureUsd) {
+    reasons.push(
+      `Total exposure ($${(acct.activeExposureUsd + sizeUsd).toFixed(0)}) exceeds hard total exposure cap ($${rp.maxTotalExposureUsd.toFixed(0)}).`,
     );
   }
 

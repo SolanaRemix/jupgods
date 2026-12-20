@@ -11,8 +11,10 @@ import type {
 import { AiIntelligenceService } from './aiIntelligence.ts';
 import { APP_VERSION, JUPITER_PERPS_PROGRAM_ID } from './config.ts';
 import {
+  fetchJupiterOracleCrossCheck,
   generateEncryptedAutomationWallet,
   JupiterPerpsAdapter,
+  verifyJupiterPerpsProgramOnChain,
   verifySolanaWalletSignature,
 } from './jupiterAdapter.ts';
 import { MarketFeedService } from './marketFeed.ts';
@@ -38,6 +40,8 @@ export class TradingEngine {
   private rpcSlot: number | null = null;
   private rpcLatencyMs: number | null = null;
   private rpcEndpointLabel = 'api.mainnet-beta.solana.com';
+  private jupiterProgramVerified = false;
+  private jupiterProgramVerifiedSlot: number | null = null;
   private rpcHealth: ProviderHealth = {
     id: 'solana_rpc',
     name: 'Solana Mainnet RPC',
@@ -69,10 +73,80 @@ export class TradingEngine {
 
   start(): void {
     if (this.loopTimer) return;
+    this.reconcileOnBoot();
+    void this.verifyJupiterProgramStatus();
     void this.runCycle('BOOT');
     this.loopTimer = setInterval(() => {
       void this.runCycle('INTERVAL');
     }, 12000);
+  }
+
+  reconcileOnBoot(): number {
+    const state = this.store.get();
+    let recovered = 0;
+    for (const pos of state.positions) {
+      if (pos.status === 'CLOSING' || pos.status === 'RECONCILING') {
+        pos.status = 'OPEN';
+        pos.updatedAt = Date.now();
+        recovered++;
+      }
+    }
+    if (recovered > 0) {
+      this.store.audit({
+        actor: 'worker-recovery',
+        action: 'BOOT_RECONCILIATION_COMPLETED',
+        category: 'SYSTEM',
+        severity: 'WARN',
+        summary: `Recovered ${recovered} in-flight position(s) back to OPEN for mark-to-market verification after restart.`,
+        metadata: { recovered },
+      });
+      this.store.markDirty();
+    }
+    return recovered;
+  }
+
+  async verifyJupiterProgramStatus(): Promise<boolean> {
+    const check = await verifyJupiterPerpsProgramOnChain();
+    this.jupiterProgramVerified = check.verified;
+    this.jupiterProgramVerifiedSlot = check.slot;
+    if (check.verified) {
+      this.store.audit({
+        actor: 'jupiter-adapter',
+        action: 'JUPITER_PROGRAM_VERIFIED',
+        category: 'SYSTEM',
+        severity: 'INFO',
+        summary: `Verified Jupiter Perpetuals program ${JUPITER_PERPS_PROGRAM_ID} executable on Mainnet (slot ${check.slot}).`,
+        metadata: { slot: check.slot, owner: check.owner },
+      });
+    }
+    return check.verified;
+  }
+
+  retryDeadLetterJob(jobId: string): WorkerJob {
+    const state = this.store.get();
+    const job = state.jobs.find((j) => j.id === jobId);
+    if (!job) throw new Error('Worker job not found.');
+    if (job.status !== 'DEAD_LETTER' && job.status !== 'RETRYING') {
+      throw new Error('Only failed or retrying jobs can be requeued.');
+    }
+    job.status = 'PENDING';
+    job.attempts = 0;
+    job.lastError = null;
+    job.updatedAt = Date.now();
+    this.store.audit({
+      actor: 'user',
+      action: 'DEAD_LETTER_JOB_REQUEUED',
+      category: 'SYSTEM',
+      severity: 'INFO',
+      summary: `Requeued ${job.type} job (${job.idempotencyKey}).`,
+    });
+    this.store.markDirty();
+    this.emit();
+    return job;
+  }
+
+  async checkOracleDivergence(symbol: MarketSymbol, spotPrice: number) {
+    return fetchJupiterOracleCrossCheck(symbol, spotPrice, 2.5);
   }
 
   stop(): void {
@@ -328,7 +402,7 @@ export class TradingEngine {
     return this.getTerminalState();
   }
 
-  private monitorPositions(): void {
+  monitorPositions(): void {
     const state = this.store.get();
     const now = Date.now();
 
@@ -711,6 +785,28 @@ export class TradingEngine {
     this.emit();
   }
 
+  updateWithdrawalAllowlist(addresses: string[]): void {
+    const state = this.store.get();
+    const cleaned = Array.from(
+      new Set(
+        addresses
+          .map((a) => a.trim())
+          .filter((a) => a.length >= 32 && a.length <= 44 && /^[1-9A-HJ-NP-Za-km-z]+$/.test(a)),
+      ),
+    ).slice(0, 10);
+    state.automationWallet.withdrawalAllowlist = cleaned;
+    this.store.audit({
+      actor: 'user',
+      action: 'WITHDRAWAL_ALLOWLIST_UPDATED',
+      category: 'WALLET',
+      severity: 'WARN',
+      summary: `Updated automation vault withdrawal allowlist (${cleaned.length} authorized destinations).`,
+      metadata: { count: cleaned.length },
+    });
+    this.store.markDirty();
+    this.emit();
+  }
+
   clearEmergencyStop(actor = 'user'): void {
     const state = this.store.get();
     state.policy.emergencyStopActive = false;
@@ -919,12 +1015,14 @@ export class TradingEngine {
         id: 'jupiter_perps',
         name: 'Jupiter Perpetuals V2',
         category: 'PERPS',
-        status: 'HEALTHY',
+        status: this.jupiterProgramVerified ? 'HEALTHY' : 'DEGRADED',
         latencyMs: this.rpcLatencyMs,
         lastCheckedAt: Date.now(),
-        reliabilityScore: 0.95,
+        reliabilityScore: this.jupiterProgramVerified ? 0.99 : 0.85,
         endpoint: JUPITER_PERPS_PROGRAM_ID.slice(0, 12) + '…',
-        message: 'JLP Core markets (SOL, BTC, ETH) · Proposal builder active',
+        message: this.jupiterProgramVerified
+          ? `On-chain executable verified at slot ${this.jupiterProgramVerifiedSlot?.toLocaleString()}`
+          : 'JLP Core markets (SOL, BTC, ETH) · Proposal builder active',
       },
       this.ai.getHealth(),
       {
